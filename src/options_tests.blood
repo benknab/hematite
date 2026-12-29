@@ -32,7 +32,8 @@ test "the form with an equals sign" {
 test "where the blocks are read from" {
     assert !parse_options([], "/home/x")?.spenttxouts
     assert parse_options(["--spenttxouts"], "/home/x")?.spenttxouts
-    assert options_text(["--spenttxouts", "--jsonrpc-import"]) == "wrong: --spenttxouts requires direct block import"
+    let rpc = parse_options(["--spenttxouts", "--jsonrpc-import"], "/home/x")?
+    assert rpc.spenttxouts && rpc.blocks_dir is .None
     assert options_text(["--network", "regtest", "--blocks-dir", "/disk/blocks"]).ends_with(" /disk/blocks")
     assert options_text(["--jsonrpc-import", "--network", "regtest"]).ends_with(" 4 -")
     assert options_text(["--network", "regtest", "--jsonrpc-import", "--blocks-dir=/x"]).ends_with(" 4 -")

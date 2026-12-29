@@ -44,7 +44,7 @@ Usage: hematite [options]
                             which have to stay: the index has no copy of old blocks
   --jsonrpc-import          ask bitcoind for every block, don't read its files, and keep
                             a copy of every block
-  --spenttxouts             trust Core REST spent outputs during direct block import
+  --spenttxouts             trust Core 30+ REST spent outputs for file and RPC batches
   --daemon-rpc-addr ADDR    bitcoind's RPC address (127.0.0.1, the network's port)
   --cookie USER:PASSWORD    login for bitcoind (default: its .cookie file)
   --http-addr ADDR          where the REST server listens (127.0.0.1:3000 on mainnet)
@@ -158,9 +158,6 @@ pub fn parse_options(args: Vec<str>, home: str) -> Options fails { BadOption } {
     if threads == 0 || threads > 64 { fail BadOption.Wrong { message: "--http-threads must be 1 to 64" } }
     let daemon_dir = "${given.lookup("--daemon-dir") ?? "$home/.bitcoin"}$below"
     let blocks_dir = given.lookup("--blocks-dir") ?? "$daemon_dir/blocks"
-    if given.contains("--spenttxouts") && given.contains("--jsonrpc-import") {
-        fail BadOption.Wrong { message: "--spenttxouts requires direct block import" }
-    }
     Options {
         net: net,
         db_dir: "${given.lookup("--db-dir") ?? "./db"}/${net_name}",

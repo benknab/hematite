@@ -202,6 +202,26 @@ fn Batch.fetch_undo(mut batch: Batch, mut r: Rpc) needs { std.sys.Fs, std.sys.Ne
     }
 }
 
+/// Both file and RPC batches use undo by block hash. If a reorg makes undo
+/// unavailable, leave this batch unpublished and retry from the common chain.
+fn append_batch(mut st: Store, mut batch: Batch, mut r: Rpc, start: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Gone, RpcError, Corrupt, Truncated, MissingOutput } {
+    let from = batch.from
+    let read = std.sys.Clock.now()
+    if r.spenttxouts && from > 0 { batch.fetch_undo(mut r)? }
+    let fetched = std.sys.Clock.now()
+    try { st.append(batch)? } catch {
+        Truncated { at } => {
+            if batch.undo.len() > 0 { fail RpcError.Down { message: "inconsistent block or spenttxouts data in batch starting at $from" } }
+            fail Truncated { at: at }
+        },
+        _ => ?,
+    }
+    if r.spenttxouts {
+        let source = if batch.is_placed() { "files" } else { "rpc" }
+        std.sys.Stdio.eprintln("batch from=$from blocks=${batch.blocks.len()} read_ms=${(read - start) / 1000000} undo_ms=${(fetched - read) / 1000000} append_ms=${(std.sys.Clock.now() - fetched) / 1000000} source=$source")
+    }
+}
+
 /// Indexes some blocks from height `from` on, read from bitcoind's files. False, with nothing
 /// changed, when the files hold something else than those blocks.
 fn append_from(mut st: Store, f: NodeFiles, from: u32, mut r: Rpc) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Gone, RpcError } {
@@ -209,25 +229,15 @@ fn append_from(mut st: Store, f: NodeFiles, from: u32, mut r: Rpc) -> bool needs
     let .Some(batch) = f.read(from, DEEP_BATCH_BYTES) else { return false }
     let prev: [u8; 32] = if from == 0 { [0; 32] } else { st.ix.block(from - 1).hash }
     if !std.bytes.eq(batch.raw.view_of()[4..36], prev) { return false }
-    let read = std.sys.Clock.now()
-    if r.spenttxouts && from > 0 { batch.fetch_undo(mut r)? }
-    let fetched = std.sys.Clock.now()
     try {
-        st.append(batch)?
-        if r.spenttxouts {
-            std.sys.Stdio.eprintln("batch from=$from blocks=${batch.blocks.len()} read_ms=${(read - start) / 1000000} undo_ms=${(fetched - read) / 1000000} append_ms=${(std.sys.Clock.now() - fetched) / 1000000}")
-        }
+        append_batch(mut st, mut batch, mut r, start)?
         true
     } catch {
-        std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path },
-        // An older block is not where it was.
-        Gone {} => fail Gone {},
-        Truncated { .. } => {
-            if batch.undo.len() > 0 { fail RpcError.Down { message: "inconsistent block or spenttxouts data in batch starting at $from" } }
-            false
-        },
         // When it wasn't the files, bitcoind's own answer leads to the same failure.
-        _ => false,
+        Truncated { .. } => false,
+        Corrupt { .. } => false,
+        MissingOutput { .. } => false,
+        _ => ?,
     }
 }
 
@@ -288,6 +298,7 @@ pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_di
             files = .None
         }
         if !done {
+            let start = std.sys.Clock.now()
             let limit = if deep { DEEP_BATCH_BYTES } else { TIP_BATCH_BYTES }
             let batch = Batch.new(from)
             let prev: [u8; 32] = if from == 0 { [0; 32] } else { st.ix.block(from - 1).hash }
@@ -301,7 +312,7 @@ pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_di
                 at = to
             }
             if batch.blocks.len() > 0 {
-                st.append(batch)?
+                append_batch(mut st, mut batch, mut r, start)?
                 done = true
             }
         }

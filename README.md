@@ -12,6 +12,13 @@ Hematite reads blocks from Bitcoin Core, keeps its own index and serves wallets 
 
 ## Getting started
 
+This fork's optional `--spenttxouts` flag uses Bitcoin Core 30.0+ with
+`rest=1` to look up spent outputs for both file and RPC imports, including
+new blocks at the tip. It also works with `--jsonrpc-import`. Use only a
+trusted node and keep its unauthenticated REST interface private. If undo
+data is unavailable, sync retries before publishing the affected batch.
+Omit the flag to use historical transaction reads.
+
 ### Requirements
 
 - [Blood](https://github.com/anomalyco/blood) 0.0.26

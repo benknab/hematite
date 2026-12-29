@@ -153,7 +153,7 @@ fn run_watcher(o: Options, login: Login, bell: std.sync.Channel<bool>) needs { s
 fn sync_rpc(o: Options, login: Login) -> Rpc needs { std.sys.Stdio } {
     let r = Rpc.new(o.daemon_addr, login)
     r.spenttxouts = o.spenttxouts
-    if r.spenttxouts { std.sys.Stdio.eprintln("direct import: Core REST spenttxouts enabled") }
+    if r.spenttxouts { std.sys.Stdio.eprintln("sync: Core REST spenttxouts enabled") }
     r
 }
 

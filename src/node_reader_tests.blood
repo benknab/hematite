@@ -288,7 +288,7 @@ test "the index is corrected after bitcoind wrote its files again" {
         let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
         let listener = std.os.into_raw(move l)
-        let state = std.sync.Mutex.new(FakeNode { blocks: blocks.clone(), len: 100, refusals: 0, given: 0, quit: false })
+        let state = std.sync.Mutex.new(FakeNode { blocks: blocks.clone(), len: 100, refusals: 0, given: 0, undo_missing: false, quit: false })
         defer { let _ = std.sync.Mutex.into_inner(move state) }
         let seen: Vec<str> = []
         scope {
@@ -450,7 +450,7 @@ priv fn see_starts(blocks: Vec<Vec<u8>>, other: Vec<Vec<u8>>, starts: Vec<(str, 
     let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
     let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
     let listener = std.os.into_raw(move l)
-    let state = std.sync.Mutex.new(FakeNode { blocks: blocks.clone(), len: blocks.len(), refusals: 0, given: 0, quit: false })
+    let state = std.sync.Mutex.new(FakeNode { blocks: blocks.clone(), len: blocks.len(), refusals: 0, given: 0, undo_missing: false, quit: false })
     defer { let _ = std.sync.Mutex.into_inner(move state) }
     let seen: Vec<str> = []
     scope {

@@ -6,8 +6,9 @@ struct FakeNode {
     len: u64,
     /// How many calls for a block's hash it refuses before it answers one.
     refusals: u64,
-    /// How many blocks it gave out.
+    /// How many blocks or spent-output responses it gave out.
     given: u64,
+    undo_missing: bool,
     /// Stop when the client is gone.
     quit: bool,
 }
@@ -76,7 +77,7 @@ priv fn run_fake(listener: i32, state: std.sync.Mutex<FakeNode>) needs { std.sys
             let reply = if request.method == "GET" {
                 state.with { n =>
                     // The last transaction of small_chain spends output 0 of tx 5.
-                    if n.len == 4 && request.path == "/rest/spenttxouts/${n.hash_of(3)}.bin" {
+                    if !n.undo_missing && n.len == 4 && request.path == "/rest/spenttxouts/${n.hash_of(3)}.bin" {
                         n.given = n.given + 1
                         let out = std.bytes.Bytes.new()
                         out.push_bytes([2, 0, 1])
@@ -170,7 +171,7 @@ test "the index follows a chain that gets shorter, longer, and unsure" {
         let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
         let listener = std.os.into_raw(move l)
-        let state = std.sync.Mutex.new(FakeNode { blocks: long_chain(130), len: 120, refusals: 0, given: 0, quit: false })
+        let state = std.sync.Mutex.new(FakeNode { blocks: long_chain(130), len: 120, refusals: 0, given: 0, undo_missing: false, quit: false })
         defer { let _ = std.sync.Mutex.into_inner(move state) }
         let seen: Vec<str> = []
         scope {
@@ -229,7 +230,7 @@ test "the startup sync client requests spent outputs for a later direct batch" {
         let listener = std.os.into_raw(move l)
         let opts = parse_options(["--spenttxouts", "--daemon-rpc-addr", addr.text()], "/home/x")?
         let r = sync_rpc(opts, .Given { text: "a:b" })
-        let state = std.sync.Mutex.new(FakeNode { blocks: chain.blocks.clone(), len: 4, refusals: 0, given: 0, quit: false })
+        let state = std.sync.Mutex.new(FakeNode { blocks: chain.blocks.clone(), len: 4, refusals: 0, given: 0, undo_missing: false, quit: false })
         defer { let _ = std.sync.Mutex.into_inner(move state) }
         let imported = false
         scope {
@@ -242,6 +243,42 @@ test "the startup sync client requests spent outputs for a later direct batch" {
         }
         assert imported
         assert state.with({ n => n.given }) == 1
+        check_small_chain(st.ix, chain)?
+    }
+}
+
+test "RPC tip sync retries missing undo without publishing the block" {
+    provide { std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.MemFs, std.tasks.PoolTasks } {
+        let chain = small_chain()
+        let st = open_store("/ix", no_node())?
+        defer st.close()
+        for i in 0..3 { add(mut st, chain.blocks[i])? }
+        let live = std.sync.Mutex.new(Live.new(st.cat)?)
+        defer { let _ = std.sync.Mutex.into_inner(move live) }
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
+        let listener = std.os.into_raw(move l)
+        let opts = parse_options(["--spenttxouts", "--jsonrpc-import", "--daemon-rpc-addr", addr.text()], "/home/x")?
+        let r = sync_rpc(opts, .Given { text: "a:b" })
+        let state = std.sync.Mutex.new(FakeNode { blocks: chain.blocks.clone(), len: 4, refusals: 0, given: 0, undo_missing: true, quit: false })
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let seen: Vec<str> = []
+        scope {
+            let fake = fork { run_fake(listener, state) }
+            seen.push(try { follow_text(mut st, mut r, live, opts.blocks_dir)? } catch { _ => "failed" })
+            seen.push("${shown_blocks(live)} ${st.ix.height_count()}")
+            state.with { n => n.undo_missing = false; n.given = 0 }
+            seen.push(try { follow_text(mut st, mut r, live, opts.blocks_dir)? } catch { _ => "failed" })
+            state.with { n => n.quit = true }
+            r.disconnect()
+            try { std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?) } catch { std.sys.IoError { .. } => () }
+            std.tasks.Task.join_ok(move fake)
+        }
+        assert seen[0].starts_with("unexpected spenttxouts response (HTTP 404)")
+        assert seen[1] == "3 3"
+        assert seen[2] == "ok"
+        assert shown_blocks(live) == 4
+        assert state.with({ n => n.given }) == 2
         check_small_chain(st.ix, chain)?
     }
 }
@@ -260,7 +297,7 @@ test "missing blocks are read from bitcoind's files, or asked for" {
         let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
         let listener = std.os.into_raw(move l)
-        let state = std.sync.Mutex.new(FakeNode { blocks: blocks, len: 1300, refusals: 0, given: 0, quit: false })
+        let state = std.sync.Mutex.new(FakeNode { blocks: blocks, len: 1300, refusals: 0, given: 0, undo_missing: false, quit: false })
         defer { let _ = std.sync.Mutex.into_inner(move state) }
         let seen: Vec<str> = []
         scope {
@@ -299,7 +336,7 @@ test "a bitcoind of another network is refused" {
         let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
         let listener = std.os.into_raw(move l)
-        let state = std.sync.Mutex.new(FakeNode { blocks: long_chain(3), len: 3, refusals: 0, given: 0, quit: false })
+        let state = std.sync.Mutex.new(FakeNode { blocks: long_chain(3), len: 3, refusals: 0, given: 0, undo_missing: false, quit: false })
         defer { let _ = std.sync.Mutex.into_inner(move state) }
         let seen: Vec<str> = []
         scope {
