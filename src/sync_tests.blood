@@ -103,7 +103,7 @@ priv fn shown_blocks(live: std.sync.Mutex<Live>) -> u32 {
 }
 
 /// The message or code of bitcoind's refusal, or "ok".
-priv fn follow_text(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_dir: Option<str>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
+priv fn follow_text(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_dir: Option<str>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
     try {
         while catch_up(mut st, mut r, live, blocks_dir)? {}
         "ok"
@@ -115,7 +115,7 @@ priv fn follow_text(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, block
 }
 
 /// What each step gave: the text of `follow_text`, the blocks shown, the blocks kept.
-priv fn follow_story(addr: std.sys.SocketAddr, state: std.sync.Mutex<FakeNode>) -> Vec<str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
+priv fn follow_story(addr: std.sys.SocketAddr, state: std.sync.Mutex<FakeNode>) -> Vec<str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
     let r = Rpc.new(addr, .Given { text: "a:b" })
     defer { r.disconnect() }
     let st = open_store("/ix", no_node())?
@@ -177,7 +177,7 @@ test "the index follows a chain that gets shorter, longer, and unsure" {
 
 /// Indexes the whole chain in `ix`, with the block files in `dir`: how it went, whether every block
 /// is what it should be, how many bitcoind was asked for, and how many the index has copies of.
-priv fn import_text(addr: std.sys.SocketAddr, state: std.sync.Mutex<FakeNode>, ix: str, dir: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
+priv fn import_text(addr: std.sys.SocketAddr, state: std.sync.Mutex<FakeNode>, ix: str, dir: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
     let r = Rpc.new(addr, .Given { text: "a:b" })
     defer { r.disconnect() }
     let st = open_store(ix, NodeDir { path: .Some(dir.clone()), open: 2 })?

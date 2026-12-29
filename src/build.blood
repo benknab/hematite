@@ -2,7 +2,11 @@
 namespace hematite
 
 /// Raw blocks of consecutive heights, back to back.
-pub struct Batch { from: u32, raw: std.bytes.Bytes, blocks: Vec<RawBlock> }
+pub struct Batch {
+    from: u32, raw: std.bytes.Bytes, blocks: Vec<RawBlock>,
+    /// When present, one binary spenttxouts response per block in chain order.
+    undo: Vec<std.bytes.Bytes>,
+}
 
 /// `spot` is where bitcoind has the block, when the index should read it there later.
 @derive(Copy)
@@ -16,7 +20,7 @@ pub struct Place { file: u32, at: u64 }
 @derive(Copy)
 pub struct MissingOutput { tx: u32 }
 
-pub fn Batch.new(from: u32) -> Batch { Batch { from: from, raw: std.bytes.Bytes.new(), blocks: [] } }
+pub fn Batch.new(from: u32) -> Batch { Batch { from: from, raw: std.bytes.Bytes.new(), blocks: [], undo: [] } }
 
 pub fn Batch.push(mut b: Batch, block: [u8]) {
     b.blocks.push(RawBlock { at: b.raw.len(), size: block.len.to_u32(), spot: .None })
@@ -128,6 +132,8 @@ struct ParsedShare {
     held: Vec<Held>,
     /// Where each transaction's outputs start in `held`.
     first_output: Vec<u64>,
+    first_input: Vec<u64>,
+    prevouts: Vec<Held>,
     open: Vec<OpenInput>,
     /// The outputs, as changes of their scripts.
     changes: Vec<ScriptChange>,
@@ -174,9 +180,25 @@ fn ParsedShare.read(mut p: ParsedShare, batch: Batch, share: BlockShare, file: O
         p.block_keys.push(KeyRow { key: hash_key(hash), n: batch.from + i.to_u32() })
         let n = take_size(raw[0..end], mut at)?
         let weight = (at - b.at) * 4
-        for _ in 0..n {
+        let undo = if batch.undo.len() == 0 { raw[0..0] } else { batch.undo[i].view_of() }
+        let pos: u64 = 0
+        if batch.undo.len() > 0 && take_size(undo, mut pos)? != n { fail Truncated { at: pos } }
+        for j in 0..n {
             let from = at - b.at
             let t = take_tx(raw[0..end], mut at)?
+            if batch.undo.len() > 0 {
+                // Core places an empty vector at the coinbase, then one CTxOut per vin.
+                let expected = if j == 0 { 0u64 } else { t.inputs.len() }
+                if take_size(undo, mut pos)? != expected { fail Truncated { at: pos } }
+                p.first_input.push(p.prevouts.len())
+                for _ in 0..expected {
+                    let value = take_u64(undo, mut pos)?
+                    let len = take_size(undo, mut pos)?
+                    if value > 2100000000000000 || len > 10000 { fail Truncated { at: pos } }
+                    let script = take_span(undo, mut pos, len)?
+                    p.prevouts.push(hold(undo, TxOut { value: value, script: script }))
+                }
+            }
             let id = t.txid(raw)
             p.tx_rows.push_bytes(id)
             p.tx_rows.push_u32_le(from.to_u32())
@@ -192,13 +214,14 @@ fn ParsedShare.read(mut p: ParsedShare, batch: Batch, share: BlockShare, file: O
                 p.changes.push(ScriptChange { hi: h.hi, lo: h.lo, row: row })
             }
             for k in 0..t.inputs.len() {
+                if batch.undo.len() > 0 && (j == 0) != t.inputs[k].is_null(raw) { fail Truncated { at: at } }
                 if t.inputs[k].is_null(raw) { continue }
                 let at = t.inputs[k].prev_at
                 p.open.push(OpenInput { key: hash_key(raw[at..at + 32]), prev_at: at, tx: tx, index: k.to_u32() })
             }
             tx = tx + 1
         }
-        if at != end { fail Truncated { at: at } }
+        if at != end || pos != undo.len { fail Truncated { at: at } }
         let place = if file is .Some(f) { Place { file: f, at: b.at } } else { b.spot ?? fail Truncated { at: b.at } }
         push_block_row(mut p.block_rows, BlockRow {
             hash: hash,
@@ -225,6 +248,8 @@ fn read_share(batch: Batch, share: BlockShare, file: Option<u32>) -> ParsedShare
         tx_keys: [],
         held: [],
         first_output: [],
+        first_input: [],
+        prevouts: [],
         open: [],
         changes: [],
         broken: .None,
@@ -446,6 +471,7 @@ fn push_fence(mut out: std.bytes.Bytes, t: Table) {
 /// The table of the segment that holds `batch`, which must follow the last block of `ix`.
 /// `file` is the block file that the raw blocks go to; `None` when bitcoind's files are enough.
 pub fn build_segment(ix: Index, batch: Batch, file: Option<u32>) -> std.bytes.Bytes needs { std.sys.Fs, std.tasks.Tasks } fails { Truncated, MissingOutput, Gone } {
+    if batch.undo.len() != 0 && batch.undo.len() != batch.blocks.len() { fail Truncated { at: 0 } }
     let first_tx = ix.tx_count()
     let (counts, blocks) = share_blocks(batch, first_tx)?
     let txs: u32 = 0
@@ -493,7 +519,24 @@ pub fn build_segment(ix: Index, batch: Batch, file: Option<u32>) -> std.bytes.By
     for i in 0..parts.len() { changes.push(std.mem.replace(mut parts[i].changes, [])) }
     let spends: Vec<SpendRow> = []
     for piece in ix.find_spent(raw, left)? { spends.append_copy(piece) }
-    for more in move ix.read_spent(spends)? { changes.push(move more) }
+    if batch.undo.len() == 0 {
+        for more in move ix.read_spent(spends)? { changes.push(move more) }
+    } else {
+        // find_spent sorted by funding outpoint. Recover the undo position by
+        // spending transaction and vin, independent of funding order.
+        let runs = std.tasks.par_map(shares(spends.len(), LOOKUPS_EACH)) { p =>
+            let rows: Vec<ScriptChange> = Vec.with_capacity(p.to - p.from)
+            for i in p.from..p.to {
+                let s = spends[i]
+                let k = part_of(parts, s.tx)
+                let base = parts[k].first_input[(s.tx - parts[k].first_tx).to_u64()]
+                rows.push(s.change(parts[k].prevouts[base + s.index.to_u64()]))
+            }
+            rows.sort_unstable_by { a, b => ScriptChange.order(a, b) }
+            rows
+        }
+        for more in move runs { changes.push(move more) }
+    }
     // Everything before the batch has a lower number.
     for piece in sort_runs(near_runs) { spends.append_copy(piece) }
 

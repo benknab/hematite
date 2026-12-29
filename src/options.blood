@@ -8,6 +8,7 @@ pub struct Options {
     daemon_dir: str,
     /// bitcoind's folder of block files; `None` to ask it for every block instead.
     blocks_dir: Option<str>,
+    spenttxouts: bool,
     daemon_addr: std.sys.SocketAddr,
     /// `user:password`; from the cookie file when it is missing.
     cookie: Option<str>,
@@ -43,6 +44,7 @@ Usage: hematite [options]
                             which have to stay: the index has no copy of old blocks
   --jsonrpc-import          ask bitcoind for every block, don't read its files, and keep
                             a copy of every block
+  --spenttxouts             trust Core REST spent outputs during direct block import
   --daemon-rpc-addr ADDR    bitcoind's RPC address (127.0.0.1, the network's port)
   --cookie USER:PASSWORD    login for bitcoind (default: its .cookie file)
   --http-addr ADDR          where the REST server listens (127.0.0.1:3000 on mainnet)
@@ -121,7 +123,7 @@ pub fn parse_options(args: Vec<str>, home: str) -> Options fails { BadOption } {
         if name == "--help" || name == "-h" { fail BadOption.Shown { text: HELP } }
         if name == "--version" || name == "-V" { fail BadOption.Shown { text: "hematite $VERSION\n" } }
         if name == "--timestamp" || name.starts_with("-v") { continue }
-        if name == "--jsonrpc-import" {
+        if name == "--jsonrpc-import" || name == "--spenttxouts" {
             given.insert(name.clone(), "")
             continue
         }
@@ -156,11 +158,15 @@ pub fn parse_options(args: Vec<str>, home: str) -> Options fails { BadOption } {
     if threads == 0 || threads > 64 { fail BadOption.Wrong { message: "--http-threads must be 1 to 64" } }
     let daemon_dir = "${given.lookup("--daemon-dir") ?? "$home/.bitcoin"}$below"
     let blocks_dir = given.lookup("--blocks-dir") ?? "$daemon_dir/blocks"
+    if given.contains("--spenttxouts") && given.contains("--jsonrpc-import") {
+        fail BadOption.Wrong { message: "--spenttxouts requires direct block import" }
+    }
     Options {
         net: net,
         db_dir: "${given.lookup("--db-dir") ?? "./db"}/${net_name}",
         daemon_dir: daemon_dir,
         blocks_dir: if given.contains("--jsonrpc-import") { .None } else { .Some(blocks_dir) },
+        spenttxouts: given.contains("--spenttxouts"),
         daemon_addr: parse_addr("--daemon-rpc-addr", given.lookup("--daemon-rpc-addr") ?? "127.0.0.1:$rpc_port")?,
         cookie: given.lookup("--cookie"),
         http_addr: parse_addr("--http-addr", given.lookup("--http-addr") ?? "127.0.0.1:$http_port")?,

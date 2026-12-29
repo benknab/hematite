@@ -197,6 +197,52 @@ test "one block per segment, merged step by step, and reopened" {
     }
 }
 
+test "Core spent outputs produce the stock segment including historical and local spends" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = small_chain()
+        let st = open_store("/ix", no_node())?
+        defer st.close()
+        add(mut st, c.blocks[0])?
+        add(mut st, c.blocks[1])?
+        let batch = Batch.new(2)
+        batch.push(c.blocks[2])
+        batch.push(c.blocks[3])
+        let stock = build_segment(st.ix, batch, .Some(55))?
+        let a = std.bytes.Bytes.new()
+        a.push_bytes([2, 0, 2])
+        for value in [30u64, 50u64] {
+            a.push_u64_le(value)
+            a.push_bytes([5, 98, 98, 98, 98, 98])
+        }
+        batch.undo.push(move a)
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([2, 0, 1])
+        b.push_u64_le(80)
+        b.push_bytes([5, 99, 99, 99, 99, 99])
+        batch.undo.push(move b)
+        let fast = build_segment(st.ix, batch, .Some(55))?
+        assert std.bytes.eq(stock.view_of(), fast.view_of())
+        batch.undo[1].push_byte(0)
+        assert try { let _ = build_segment(st.ix, batch, .Some(55))?; false } catch { Truncated { .. } => true, _ => ? }
+    }
+}
+
+test "spent output counts must agree with the block and its inputs" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = small_chain()
+        let st = open_store("/ix", no_node())?
+        defer st.close()
+        for bad in [[1u8, 0, 0], [3, 1, 0], [3, 0, 2], [3, 0, 1]] {
+            let batch = Batch.new(1)
+            batch.push(c.blocks[1])
+            let reply = std.bytes.Bytes.new()
+            reply.push_bytes(bad)
+            batch.undo.push(move reply)
+            assert try { let _ = build_segment(st.ix, batch, .Some(55))?; false } catch { Truncated { .. } => true, _ => ? }
+        }
+    }
+}
+
 test "a whole chain in one batch" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let c = small_chain()

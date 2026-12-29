@@ -27,6 +27,7 @@ const PATIENCE_NS: u64 = 120000000000
 const MAX_ANSWER: u64 = 4294967296
 
 pub struct Rpc {
+    spenttxouts: bool,
     addr: std.sys.SocketAddr,
     login: Login,
     /// The `Authorization` value for the open connection.
@@ -36,7 +37,7 @@ pub struct Rpc {
 }
 
 pub fn Rpc.new(addr: std.sys.SocketAddr, login: Login) -> Rpc {
-    Rpc { addr: addr, login: login.clone(), auth: "", fd: -1 }
+    Rpc { addr: addr, login: login.clone(), auth: "", fd: -1, spenttxouts: false }
 }
 
 /// Opens a connection and reads the login for it.
@@ -87,9 +88,13 @@ pub fn Rpc.batch(mut r: Rpc, method: str, params: Vec<str>) -> std.bytes.Bytes n
 
 /// Sends `body` and returns the response body.
 pub fn Rpc.post(mut r: Rpc, body: str) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { RpcError } {
+    r.request(body, .None)?
+}
+
+fn Rpc.request(mut r: Rpc, body: str, undo: Option<str>) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { RpcError } {
     // bitcoind closes idle connections, so a kept one gets a second chance on a new one.
     if r.fd >= 0 {
-        try { return r.exchange(body)? } catch {
+        try { return r.exchange(body, undo)? } catch {
             NoAnswer {} => {
                 r.disconnect()
                 fail no_answer()
@@ -99,7 +104,7 @@ pub fn Rpc.post(mut r: Rpc, body: str) -> std.bytes.Bytes needs { std.sys.Fs, st
         }
     }
     r.connect()?
-    try { r.exchange(body)? } catch {
+    try { r.exchange(body, undo)? } catch {
         NoAnswer {} => {
             r.disconnect()
             fail no_answer()
@@ -136,10 +141,14 @@ fn receive(f: std.os.Fd, fd: i32, mut into: std.bytes.Bytes, most: u64) -> u64 n
     }
 }
 
-fn Rpc.exchange(mut r: Rpc, body: str) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { RpcError, NoAnswer } {
+fn Rpc.exchange(mut r: Rpc, body: str, undo: Option<str>) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { RpcError, NoAnswer } {
     let request = std.bytes.Bytes.with_capacity(body.len() + 256)
-    request.push_str("POST / HTTP/1.1\r\nHost: ${r.addr.text()}\r\nAuthorization: ${r.auth}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")
-    request.push_str(body)
+    if undo is .Some(hash) {
+        request.push_str("GET /rest/spenttxouts/$hash.bin HTTP/1.1\r\nHost: ${r.addr.text()}\r\n\r\n")
+    } else {
+        request.push_str("POST / HTTP/1.1\r\nHost: ${r.addr.text()}\r\nAuthorization: ${r.auth}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")
+        request.push_str(body)
+    }
     let f = std.os.from_raw(r.fd)
     defer { let _ = std.os.into_raw(move f) }
     try {
@@ -152,14 +161,14 @@ fn Rpc.exchange(mut r: Rpc, body: str) -> std.bytes.Bytes needs { std.sys.Net, s
                 },
             }
         }
-        read_response(f, r.fd)?
+        read_response(f, r.fd, undo is .Some(_))?
     } catch {
         std.sys.IoError { kind, path: _ } => fail RpcError.Down { message: "connection to bitcoind failed: ${kind.message()}" },
         _ => ?,
     }
 }
 
-fn read_response(f: std.os.Fd, fd: i32) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, RpcError, NoAnswer } {
+fn read_response(f: std.os.Fd, fd: i32, undo: bool) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, RpcError, NoAnswer } {
     let got = std.bytes.Bytes.with_capacity(65536)
     let head = loop {
         if receive(f, fd, mut got, 65536)? == 0 { fail RpcError.Down { message: "bitcoind closed the connection" } }
@@ -170,6 +179,9 @@ fn read_response(f: std.os.Fd, fd: i32) -> std.bytes.Bytes needs { std.sys.Net, 
     // "HTTP/1.1 200 OK"
     let status = if raw.len > 12 { number_of(raw[9..12]) ?? 0 } else { 0 }
     let len = header_number(raw[0..head + 2], "content-length") ?? 0
+    if undo && (status != 200 || len == 0 || len > 268435456 || raw.len > head + 4 + len) {
+        fail RpcError.Down { message: "unexpected spenttxouts response (HTTP $status); check Core -rest and undo availability" }
+    }
     if status == 401 || status == 403 { fail RpcError.Down { message: "bitcoind refused the login" } }
     if len > MAX_ANSWER { fail bad_answer() }
     let end = head + 4 + len

@@ -183,19 +183,49 @@ fn look_for_blocks(dir: str, tip: [u8; 32], from: u32, end: u32) -> Option<NodeF
     .None
 }
 
+/// Use only with a trusted local Core: the block header commits to transactions,
+/// but not to the values or scripts supplied by the undo endpoint.
+fn Batch.fetch_undo(mut batch: Batch, mut r: Rpc) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { RpcError } {
+    let raw = batch.raw.view_of()
+    for b in batch.blocks {
+        if b.size.to_u64() <= HEADER_LEN { fail bad_answer() }
+        if raw[b.at + HEADER_LEN] == 1 {
+            // A coinbase-only block spends nothing. Avoid a round trip.
+            let empty = std.bytes.Bytes.new()
+            empty.push_byte(1)
+            empty.push_byte(0)
+            batch.undo.push(move empty)
+        } else {
+            let hash = hash_text(sha256d(raw[b.at..b.at + HEADER_LEN]))
+            batch.undo.push(r.request("", .Some(hash))?)
+        }
+    }
+}
+
 /// Indexes some blocks from height `from` on, read from bitcoind's files. False, with nothing
 /// changed, when the files hold something else than those blocks.
-fn append_from(mut st: Store, f: NodeFiles, from: u32) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, Gone } {
+fn append_from(mut st: Store, f: NodeFiles, from: u32, mut r: Rpc) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Gone, RpcError } {
+    let start = std.sys.Clock.now()
     let .Some(batch) = f.read(from, DEEP_BATCH_BYTES) else { return false }
     let prev: [u8; 32] = if from == 0 { [0; 32] } else { st.ix.block(from - 1).hash }
     if !std.bytes.eq(batch.raw.view_of()[4..36], prev) { return false }
+    let read = std.sys.Clock.now()
+    if r.spenttxouts && from > 0 { batch.fetch_undo(mut r)? }
+    let fetched = std.sys.Clock.now()
     try {
         st.append(batch)?
+        if r.spenttxouts {
+            std.sys.Stdio.eprintln("batch from=$from blocks=${batch.blocks.len()} read_ms=${(read - start) / 1000000} undo_ms=${(fetched - read) / 1000000} append_ms=${(std.sys.Clock.now() - fetched) / 1000000}")
+        }
         true
     } catch {
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind: kind, path: path },
         // An older block is not where it was.
         Gone {} => fail Gone {},
+        Truncated { .. } => {
+            if batch.undo.len() > 0 { fail RpcError.Down { message: "inconsistent block or spenttxouts data in batch starting at $from" } }
+            false
+        },
         // When it wasn't the files, bitcoind's own answer leads to the same failure.
         _ => false,
     }
@@ -203,7 +233,7 @@ fn append_from(mut st: Store, f: NodeFiles, from: u32) -> bool needs { std.sys.F
 
 /// Brings the index to bitcoind's best chain, and publishes it. False when it was there already.
 /// `blocks_dir` is the folder with bitcoind's block files; without one it is asked for every block.
-pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_dir: Option<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { RpcError, std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
+pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_dir: Option<str>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { RpcError, std.sys.IoError, Corrupt, Truncated, MissingOutput, Gone } {
     let have = st.ix.height_count()
     let best = r.call("getbestblockhash", "[]")?
     let best_hash = rpc_hash(rpc_result(std.json.Cursor.new(best.view_of()))?)?
@@ -249,7 +279,7 @@ pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_di
             // Blocks that the files don't have can only be the lowest ones.
             if from < f.from && f.from < end { end = f.from }
             if f.has(from) {
-                done = append_from(mut st, f, from)?
+                done = append_from(mut st, f, from, mut r)?
                 broken = !done
             }
         }
@@ -281,7 +311,14 @@ pub fn catch_up(mut st: Store, mut r: Rpc, live: std.sync.Mutex<Live>, blocks_di
             publish(mut st, live, from_tx)
             from_tx = st.ix.tx_count()
             // Near the tip that can wait until everyone has the new block.
-            if deep { merge_all(mut st, live)? }
+            if deep {
+                let start = std.sys.Clock.now()
+                let before = st.ix.segments.len()
+                merge_all(mut st, live)?
+                if r.spenttxouts && before > st.ix.segments.len() {
+                    std.sys.Stdio.eprintln("merge from=$from merge_ms=${(std.sys.Clock.now() - start) / 1000000}")
+                }
+            }
         }
         // The next round finds out what changed.
         if !whole { break }

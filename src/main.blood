@@ -130,6 +130,7 @@ fn run_server(o: Options, node: NodeDir, key: std.crypto.SipKey, serves: Service
 fn run_helper(o: Options, node: NodeDir, key: std.crypto.SipKey, login: Login, jobs: std.sync.Channel<Job>, done: std.sync.Mutex<Vec<Done>>, ears: std.sync.Mutex<Vec<std.sys.Waker>>, live: std.sync.Mutex<Live>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let w = new_worker(o, node, key, .Rest)
     let r = Rpc.new(o.daemon_addr, login)
+    r.spenttxouts = o.spenttxouts
     run_errands(jobs, done, ears, mut w, mut r, live)
     r.disconnect()
     w.close()
