@@ -72,9 +72,24 @@ priv fn run_fake(listener: i32, state: std.sync.Mutex<FakeNode>) needs { std.sys
             let .Whole { request, used, .. } = parse_request(inbox.view_of(), mut p) else { continue }
             inbox.consume(used)
             p = Progress.new()
-            let text = state.with { n => fake_answer(mut n, request.body) }
             let c = Conn.new(0, 0, false)
-            push_reply(mut c.outbox, text_reply(200, text, .None), .None, .Keep, false)
+            let reply = if request.method == "GET" {
+                state.with { n =>
+                    // The last transaction of small_chain spends output 0 of tx 5.
+                    if n.len == 4 && request.path == "/rest/spenttxouts/${n.hash_of(3)}.bin" {
+                        n.given = n.given + 1
+                        let out = std.bytes.Bytes.new()
+                        out.push_bytes([2, 0, 1])
+                        out.push_u64_le(80)
+                        out.push_bytes([5, 99, 99, 99, 99, 99])
+                        raw_reply(out.into_vec(), 0)
+                    } else { text_reply(404, "unexpected block", .None) }
+                }
+            } else {
+                let text = state.with { n => fake_answer(mut n, request.body) }
+                text_reply(200, text, .None)
+            }
+            push_reply(mut c.outbox, reply, .None, .Keep, false)
             c.write_out(fd, 0)
         }
         close_raw(fd)
@@ -199,6 +214,36 @@ priv fn import_text(addr: std.sys.SocketAddr, state: std.sync.Mutex<FakeNode>, i
     }
     let given = state.with { n => n.given }
     "$how $same $given $copied"
+}
+
+test "the startup sync client requests spent outputs for a later direct batch" {
+    provide { std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null, std.sys.MemFs, std.tasks.PoolTasks } {
+        let chain = small_chain()
+        put_blocks("/blocks", chain.blocks, 4, TEST_MASK)?
+        let files = find_blocks("/blocks", hash_in(chain.blocks, 3), 3, 4)?
+        let st = open_store("/ix", NodeDir { path: .Some("/blocks"), open: 2 })?
+        defer st.close()
+        for i in 0..3 { add(mut st, chain.blocks[i])? }
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(l) ?? 0)
+        let listener = std.os.into_raw(move l)
+        let opts = parse_options(["--spenttxouts", "--daemon-rpc-addr", addr.text()], "/home/x")?
+        let r = sync_rpc(opts, .Given { text: "a:b" })
+        let state = std.sync.Mutex.new(FakeNode { blocks: chain.blocks.clone(), len: 4, refusals: 0, given: 0, quit: false })
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let imported = false
+        scope {
+            let fake = fork { run_fake(listener, state) }
+            imported = try { append_from(mut st, files, 3, mut r)? } catch { _ => false }
+            state.with { n => n.quit = true }
+            r.disconnect()
+            try { std.sys.Net.close_quiet(std.sys.Net.connect(addr, .None)?) } catch { std.sys.IoError { .. } => () }
+            std.tasks.Task.join_ok(move fake)
+        }
+        assert imported
+        assert state.with({ n => n.given }) == 1
+        check_small_chain(st.ix, chain)?
+    }
 }
 
 test "missing blocks are read from bitcoind's files, or asked for" {

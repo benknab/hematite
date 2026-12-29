@@ -130,7 +130,6 @@ fn run_server(o: Options, node: NodeDir, key: std.crypto.SipKey, serves: Service
 fn run_helper(o: Options, node: NodeDir, key: std.crypto.SipKey, login: Login, jobs: std.sync.Channel<Job>, done: std.sync.Mutex<Vec<Done>>, ears: std.sync.Mutex<Vec<std.sys.Waker>>, live: std.sync.Mutex<Live>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let w = new_worker(o, node, key, .Rest)
     let r = Rpc.new(o.daemon_addr, login)
-    r.spenttxouts = o.spenttxouts
     run_errands(jobs, done, ears, mut w, mut r, live)
     r.disconnect()
     w.close()
@@ -151,6 +150,13 @@ fn run_watcher(o: Options, login: Login, bell: std.sync.Channel<bool>) needs { s
     r.disconnect()
 }
 
+fn sync_rpc(o: Options, login: Login) -> Rpc needs { std.sys.Stdio } {
+    let r = Rpc.new(o.daemon_addr, login)
+    r.spenttxouts = o.spenttxouts
+    if r.spenttxouts { std.sys.Stdio.eprintln("direct import: Core REST spenttxouts enabled") }
+    r
+}
+
 /// Runs until something fails that a restart has to fix.
 fn run(o: Options, files: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { BadOption, std.sys.IoError, Corrupt, Truncated, MissingOutput } {
     let login: Login = match o.cookie {
@@ -169,7 +175,7 @@ fn run(o: Options, files: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, st
     close_raw(open_listener(o.http_addr)?)
     close_raw(open_listener(o.electrum_addr)?)
     close_raw(open_listener(o.monitoring_addr)?)
-    let r = Rpc.new(o.daemon_addr, login)
+    let r = sync_rpc(o, login)
     wait_for_bitcoind(mut r, o.net)?
     let node = NodeDir { path: o.blocks_dir.clone(), open: node_files_each(files, o.threads) }
     let st = open_store(o.db_dir, node)?
