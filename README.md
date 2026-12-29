@@ -14,11 +14,12 @@ Hematite reads blocks from Bitcoin Core, keeps its own index and serves wallets 
 
 ### Requirements
 
-- [Blood](https://github.com/anomalyco/blood) 0.0.23
+- [Blood](https://github.com/anomalyco/blood) 0.0.26
+- Clang 16 or newer, which Blood builds with, and on Linux also LLD (`sudo apt install clang lld`)
 - [Bitcoin Core](https://bitcoincore.org), not pruned (`txindex` is not needed)
 - For mainnet, about 400 GB of fast disk on top of Bitcoin Core's own data. This is an estimate, because Hematite has not indexed the full chain yet.
 
-Hematite keeps no copy of old blocks. It reads them from Bitcoin Core's `blocks` folder, so run both on the same machine, let Hematite read that folder and leave its files in place. With `--jsonrpc-import` it keeps its own copy instead, which takes about 800 GB more.
+Hematite keeps no copy of old blocks. It reads them from Bitcoin Core's `blocks` folder, which only Bitcoin Core's own user can read, so run both on the same machine and as the same user, and leave the files in place. If Hematite can't read that folder, or with `--jsonrpc-import`, it keeps its own copy instead, which takes about 800 GB more.
 
 ### 1. Build
 
@@ -32,18 +33,18 @@ blood build
 ./hematite --network regtest --daemon-dir ~/.bitcoin --db-dir ./db
 ```
 
-| Service | Address |
-| --- | --- |
-| Esplora REST | `127.0.0.1:3000` |
-| Electrum | `127.0.0.1:50001` |
-| Metrics | `127.0.0.1:4224` |
+| Service | Regtest | Mainnet |
+| --- | --- | --- |
+| Esplora REST | `127.0.0.1:3002` | `127.0.0.1:3000` |
+| Electrum | `127.0.0.1:60401` | `127.0.0.1:50001` |
+| Metrics | `127.0.0.1:24224` | `127.0.0.1:4224` |
 
-The options are named as in Blockstream's electrs. `./hematite --help` lists them.
+For mainnet, leave out `--network regtest`. The options are named as in Blockstream's electrs. `./hematite --help` lists them.
 
 ### 3. Try it
 
 ```bash
-curl http://127.0.0.1:3000/blocks/tip/height
+curl http://127.0.0.1:3002/blocks/tip/height
 ```
 
 ### Going public
@@ -133,3 +134,7 @@ What to expect:
 blood check
 blood test
 ```
+
+## License
+
+[MIT](LICENSE)

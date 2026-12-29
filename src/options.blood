@@ -45,9 +45,9 @@ Usage: hematite [options]
                             a copy of every block
   --daemon-rpc-addr ADDR    bitcoind's RPC address (127.0.0.1, the network's port)
   --cookie USER:PASSWORD    login for bitcoind (default: its .cookie file)
-  --http-addr ADDR          where the REST server listens (127.0.0.1:3000)
-  --electrum-rpc-addr ADDR  where the Electrum server listens (127.0.0.1:50001)
-  --monitoring-addr ADDR    where the metrics page is (127.0.0.1:4224)
+  --http-addr ADDR          where the REST server listens (127.0.0.1:3000 on mainnet)
+  --electrum-rpc-addr ADDR  where the Electrum server listens (127.0.0.1:50001 on mainnet)
+  --monitoring-addr ADDR    where the metrics page is (127.0.0.1:4224 on mainnet)
   --utxos-limit N           most unspent outputs listed for one address (500)
   --electrum-txs-limit N    longest history the Electrum server gives out (500)
   --electrum-banner TEXT    what the Electrum server greets with
